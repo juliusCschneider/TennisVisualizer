@@ -40,6 +40,7 @@ target_include_directories(glad PUBLIC lib/glad/include)
 
 add_executable(app
   src/main.cpp 
+  src/core/ball.cpp
   src/core/figure.cpp
   src/core/world.cpp
   src/gl/camera.cpp
