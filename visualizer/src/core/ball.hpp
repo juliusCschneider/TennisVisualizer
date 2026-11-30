@@ -9,7 +9,7 @@ struct Ball{
     GLuint vao, vbo;
 
     glm::vec3 pos;
-    std::vector <glm::vec3 > trail;
+    std::vector <glm::vec3> trail;
 
     void init();
     void update();

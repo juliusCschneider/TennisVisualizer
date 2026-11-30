@@ -55,6 +55,10 @@ void updateWorld(){
 
         frame++;
     }
+    else{
+        frame = 0;
+        ball.trail.clear();
+    }
 }
 
 void renderWorld(){
