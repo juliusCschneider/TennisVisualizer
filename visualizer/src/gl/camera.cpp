@@ -1,6 +1,6 @@
 #include "camera.hpp"
 
-// Maybe I should have made this an object so we can have multiple cameras ? Eh it's whatever
+// Maybe I should have made this an object so we can have multiple cameras ?
 
 #include "gl/input.hpp"
 #include "gl/window.hpp"

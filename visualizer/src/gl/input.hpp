@@ -6,7 +6,7 @@
 #include <glm/glm.hpp>
 #include <GLFW/glfw3.h>
 
-extern bool mousePressed[3];
+extern bool mousePressed[3]; // 0: Left, 1: Middle, 2: Right
 extern glm::vec2 pmouse, mouse;
 extern double pmouseScroll, mouseScroll;
 

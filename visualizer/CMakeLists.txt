@@ -23,6 +23,9 @@ FetchContent_Declare(glm
   GIT_TAG 1.0.1)
 FetchContent_MakeAvailable(glfw glm)
 
+add_library(glad STATIC lib/glad/src/glad.c)
+target_include_directories(glad PUBLIC lib/glad/include)
+
 # ASSIMP
 set(ASSIMP_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(ASSIMP_BUILD_ASSIMP_TOOLS OFF CACHE BOOL "" FORCE)
@@ -35,8 +38,12 @@ FetchContent_Declare(assimp
 )
 FetchContent_MakeAvailable(assimp)
 
-add_library(glad STATIC lib/glad/src/glad.c)
-target_include_directories(glad PUBLIC lib/glad/include)
+# JSON
+
+FetchContent_Declare(nlohmann_json
+  GIT_REPOSITORY https://github.com/nlohmann/json.git
+  GIT_TAG v3.11.3)
+FetchContent_MakeAvailable(nlohmann_json)
 
 add_executable(app
   src/main.cpp 
@@ -48,6 +55,7 @@ add_executable(app
   src/gl/mesh.cpp
   src/gl/shaders.cpp
   src/gl/window.cpp
+  src/util/parse.cpp
 )
 target_include_directories(app PRIVATE src)
 target_link_libraries(app PRIVATE 
@@ -55,6 +63,7 @@ target_link_libraries(app PRIVATE
   glad
   glm::glm
   assimp::assimp
+  nlohmann_json::nlohmann_json
 )
 
 target_compile_definitions(app PRIVATE
