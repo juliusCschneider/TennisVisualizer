@@ -6,7 +6,7 @@
 struct Frame{
     glm::vec3 lFoot, lKnee, lTorso, lShoulder, lElbow, lHand;
     glm::vec3 rFoot, rKnee, rTorso, rShoulder, rElbow, rHand;
-    glm::vec3 head, racket;
+    glm::vec3 head;//, racket;
 
     bool hasBall = false;
     glm::vec3 ball;

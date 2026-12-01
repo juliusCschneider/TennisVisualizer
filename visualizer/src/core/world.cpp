@@ -9,9 +9,11 @@
 #include <iostream>
 
 Mesh court;
+
 char* jsonFile;
 CVJSON data;
-int frame;
+
+int frame = 0;
 
 void initWorld(){
     court.load(ASSET_DIR "models/Court.obj");
@@ -21,16 +23,11 @@ void initWorld(){
 
     std::cout << "Loading json: " << jsonFile << std::endl;
     data = parseCVJSON(jsonFile);
-
-    frame = 0;
 }
 
 void updateWorld(){
-    // TODO: Figure offset + GUI integration
-
-    // Update ball and figure
-    if(frame < (int)data.frames.size()){
-        const Frame& f = data.frames[frame];
+    if(frame >= 0 && frame < (int)data.frames.size()){
+        Frame f = data.frames[frame];
 
         player.lFoot = f.lFoot;
         player.lKnee = f.lKnee;
@@ -47,16 +44,12 @@ void updateWorld(){
         player.rHand = f.rHand;
 
         player.head = f.head;
-        player.racket = f.racket;
+        // player.racket = f.racket;
 
-        ball.pos = f.ball;
-        ball.update();
+        if(f.hasBall) ball.pos = f.ball;
 
-        frame++;
-    }
-    else{
-        frame = 0;
-        ball.trail.clear();
+        ball.trail.clear(); // Recreating the vector every time is lowkey inefficient, but it surely can't be worse than recreating the VAO every time we draw
+        for(int i = 0;i <= frame;i++) if(f.hasBall) ball.trail.push_back(data.frames[i].ball);
     }
 }
 

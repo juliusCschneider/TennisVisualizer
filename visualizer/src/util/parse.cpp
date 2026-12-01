@@ -4,13 +4,16 @@
 #include <iostream>
 #include <nlohmann/json.hpp>
 
-static glm::vec3 toVec3(const nlohmann::json& j, const char* key, glm::vec3 fallback = {0.0f, 0.0f, 0.0f}){
+// Do we really need the fallback and error checking? Ideally the cv pipeline would always just output the right format
+// I suppose this is good coding style though
+glm::vec3 toVec3(const nlohmann::json& j, const char* key, glm::vec3 fallback = {0.0f, 0.0f, 0.0f}){
     if(!j.contains(key) || j[key].is_null() || j[key].size() < 3) return fallback;
     return {j[key][0].get<float>(), j[key][1].get<float>(), j[key][2].get<float>()};
 }
 
 CVJSON parseCVJSON(const char* path){
     CVJSON result;
+    // TODO: Offset player/ball data by certain amount based on where player is standing? This might be more of a CV side problem though.
 
     std::ifstream file(path);
     if(!file.is_open()){
@@ -43,7 +46,7 @@ CVJSON parseCVJSON(const char* path){
 
             f.head = toVec3(p, "head_center", prev.head);
 
-            f.racket = toVec3(p, "racket", f.rHand);
+            // f.racket = toVec3(p, "racket", f.rHand);
             // if(p.contains("racket") && !p["racket"].is_null()){
             //     f.racket = toVec3(p, "racket", f.rHand);
             // }

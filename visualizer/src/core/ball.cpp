@@ -16,8 +16,8 @@
 Ball ball;
 Mesh model;
 
-const float FAST_MPS = 20.0f;
-const glm::vec3 FAST_TRAIL_COLOR = {0.9f, 0.3f, 0.1f};
+const float FAST_MPS = 40.0f;
+const glm::vec3 FAST_TRAIL_COLOR = {0.8f, 0.2f, 0.1f};
 const glm::vec3 SLOW_TRAIL_COLOR = {0.3f, 0.9f, 0.3f};
 
 void Ball::init(){
@@ -44,7 +44,6 @@ void Ball::update(){
 }
 
 void Ball::draw(){
-
     if(trail.size() > 1){
         std::vector<Vertex> trailVertices;
 

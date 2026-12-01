@@ -28,7 +28,7 @@ void Figure::init(){
     glEnableVertexAttribArray(2);
 
     // Default pose
-    rightHanded = true;
+    // rightHanded = true;
 
     lFoot = {1.05f, 0.05f, 11.95f};
     rFoot = {1.38f, 0.05f, 12.10f};
@@ -49,7 +49,7 @@ void Figure::init(){
 
     rElbow = {1.48f, 1.16f, 11.88f};
     rHand = {1.32f, 1.06f, 11.65f};
-    racket = {1.18f, 1.38f, 11.15f};
+    // racket = {1.18f, 1.38f, 11.15f};
 }
 
 void Figure::draw(){
@@ -87,15 +87,15 @@ void Figure::draw(){
     vertices.push_back({rElbow,{0, 1, 0},COLOR});
     vertices.push_back({rHand,{0, 1, 0},COLOR});
 
-    // TODO: Do something special with the racket?
-    if(rightHanded){
-        vertices.push_back({rHand,{0, 1, 0},COLOR});
-        vertices.push_back({racket,{0, 1, 0},COLOR});
-    }
-    else{
-        vertices.push_back({lHand,{0, 1, 0},COLOR});
-        vertices.push_back({racket,{0, 1, 0},COLOR});
-    }
+    // // TODO: Do something special with the racket?
+    // if(rightHanded){
+    //     vertices.push_back({rHand,{0, 1, 0},COLOR});
+    //     vertices.push_back({racket,{0, 1, 0},COLOR});
+    // }
+    // else{
+    //     vertices.push_back({lHand,{0, 1, 0},COLOR});
+    //     vertices.push_back({racket,{0, 1, 0},COLOR});
+    // }
 
     vertices.push_back({lTorso,{0, 1, 0},COLOR});
     vertices.push_back({rTorso,{0, 1, 0},COLOR});

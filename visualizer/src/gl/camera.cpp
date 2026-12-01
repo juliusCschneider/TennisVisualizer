@@ -5,6 +5,8 @@
 #include "gl/input.hpp"
 #include "gl/window.hpp"
 
+#include "imgui.h"
+
 float pitch, yaw, distance;
 glm::vec3 camera, center;
 
@@ -38,6 +40,7 @@ void initCamera(){
 }
 
 void updateCamera(){
+    if(ImGui::GetIO().WantCaptureMouse) return;
     distance += (mouseScroll - pmouseScroll) * -ZOOM_SENSITIVITY;
     if(mousePressed[2]){
         yaw += (mouse.x - pmouse.x) * ROT_SENSITIVITY;
