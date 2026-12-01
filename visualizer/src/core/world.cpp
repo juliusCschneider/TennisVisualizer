@@ -13,7 +13,6 @@ char* jsonFile;
 CVJSON data;
 int frame;
 
-// TODO: Loaded frame data
 void initWorld(){
     court.load(ASSET_DIR "models/Court.obj");
 
@@ -27,7 +26,7 @@ void initWorld(){
 }
 
 void updateWorld(){
-    // TODO: Probably put the timeline integration in here ?
+    // TODO: Figure offset + GUI integration
 
     // Update ball and figure
     if(frame < (int)data.frames.size()){

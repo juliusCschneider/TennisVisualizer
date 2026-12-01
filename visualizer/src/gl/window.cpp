@@ -5,6 +5,7 @@
 #include "gl/input.hpp"
 #include "gl/shaders.hpp"
 #include "gl/mesh.hpp"
+#include "gui/gui.hpp"
 
 #include <iostream>
 
@@ -22,6 +23,7 @@ int initGL(){
     glfwWindowHint(GLFW_SAMPLES, 4);
 
     window = glfwCreateWindow(WIDTH, HEIGHT, "Tennis Visualizer", nullptr, nullptr);
+    glfwSwapInterval(1); // Vsync
     if(!window){
         std::cerr << "Failed to create GLFW window\n";
         glfwTerminate();
@@ -40,6 +42,8 @@ int initGL(){
 
     glEnable(GL_DEPTH_TEST);
     glEnable(GL_MULTISAMPLE);
+
+    initGUI();
     return 1;
 }
 
@@ -61,6 +65,8 @@ void start(){
         updateWorld();
         renderWorld();
 
+        renderGUI();
+
         glfwSwapBuffers(window);
         updateCamera();
         updateInput();
@@ -70,5 +76,7 @@ void start(){
 void dispose(){
     // TODO: Asset tracking and disposal (VAO + VBO dispose, etc)
     // Hehe this is never going to be done huh (memory leak galore)
+    cleanupGUI();
+    glfwDestroyWindow(window);
     glfwTerminate();
 }

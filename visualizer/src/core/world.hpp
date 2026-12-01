@@ -4,6 +4,7 @@
 #include <vector>
 
 extern char* jsonFile;
+extern CVJSON data;
 
 void initWorld();
 void updateWorld();

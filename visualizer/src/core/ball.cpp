@@ -1,5 +1,6 @@
 #include "ball.hpp"
 
+#include "core/world.hpp"
 #include "gl/camera.hpp"
 #include "gl/mesh.hpp"
 #include "gl/window.hpp"
@@ -14,6 +15,10 @@
 
 Ball ball;
 Mesh model;
+
+const float FAST_MPS = 20.0f;
+const glm::vec3 FAST_TRAIL_COLOR = {0.9f, 0.3f, 0.1f};
+const glm::vec3 SLOW_TRAIL_COLOR = {0.3f, 0.9f, 0.3f};
 
 void Ball::init(){
     model.load(ASSET_DIR "models/Ball.obj");
@@ -39,14 +44,18 @@ void Ball::update(){
 }
 
 void Ball::draw(){
-    const glm::vec3 TRAIL_COLOR = {0.9f, 0.3f, 0.1f};
 
     if(trail.size() > 1){
-        std::vector<Vertex> trailVertices; // Ah yes I love hardcoding
+        std::vector<Vertex> trailVertices;
+
         for(unsigned i = 0;i < trail.size() - 1;i++){
-            trailVertices.push_back({trail[i],{0, 1, 0},TRAIL_COLOR});
-            trailVertices.push_back({trail[i + 1],{0, 1, 0},TRAIL_COLOR});
+            float speed = glm::length(trail[i + 1] - trail[i]) * data.fps;
+            float lerp = std::clamp(speed / FAST_MPS, 0.0f, 1.0f);
+            glm::vec3 color = glm::mix(SLOW_TRAIL_COLOR, FAST_TRAIL_COLOR, lerp);
+            trailVertices.push_back({trail[i],{0, 1, 0},color});
+            trailVertices.push_back({trail[i + 1],{0, 1, 0},color});
         }
+
         glUniformMatrix4fv(xformLoc, 1, GL_FALSE, glm::value_ptr(cameraProj() * cameraView()));
         glBindVertexArray(vao);
         glBindBuffer(GL_ARRAY_BUFFER, vbo);
