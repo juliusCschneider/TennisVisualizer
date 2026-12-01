@@ -17,37 +17,40 @@ Mac
 ```
 cmake -S visualizer -B visualizer/build
 cmake --build visualizer/build
-```
-
-Windows:
-
-```
-cmake -S visualizer -B visualizer/build -G "MinGW Makefiles"
-```
-
-After building, run with: 
-```
 ./visualizer/build/app PATH_TO_CV_OPENGL_JSON.json
 ```
 
-
-Alternatively, try the bash file in root:
+Windows:
 ```
-./build.sh PATH_TO_CV_OPENGL_JSON.json
+cmake -S visualizer -B visualizer/build
+cmake --build visualizer/build --config Release
+.\visualizer\build\Release\app.exe PATH_TO_CV_OPENGL_JSON.json
 ```
 
 ### Run an example:
 
+Windows:
 ```
-./build.sh visualizer/demo/serve_opengl.json
+.\visualizer\build\Release\app.exe visualizer\demo\serve_opengl.json
+```
+
+Mac/Linux:
+```
+./visualizer/build/app visualizer\demo\serve_opengl.json
 ```
 
 ## Organization
 
-`assets`: Contains 3D models (I made) and shaders (taken from HW1 I think)
-`lib`: GLAD
+`assets/`: Contains 3D models (I made) and shaders (taken from HW1 I think)
+
+`lib/`: Autogeneerated GLAD bindings
+
 `src/`: Code folder
+
 `src/core`: World and state implementation
+
 `src/gl`: GLFW engine implementation (can be reused across projects)
+
 `src/gui`: Graphical interface
+
 `src/util`: Extranneous project specific utilities (similar to `gl` but more specific)
