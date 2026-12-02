@@ -66,6 +66,22 @@ void renderGUI(){
     ImGui_ImplGlfw_NewFrame();
     ImGui::NewFrame();
 
+    ImGuiViewport* viewport = ImGui::GetMainViewport();
+    ImGui::SetNextWindowPos(viewport->WorkPos);
+
+    ImGuiWindowFlags windowFlags =
+        ImGuiWindowFlags_AlwaysAutoResize |
+        ImGuiWindowFlags_NoMove;
+
+    ImGui::SetNextWindowBgAlpha(0.0f);
+    ImGui::Begin("Controls", nullptr, windowFlags);
+    ImGui::Text(
+        "Left click to move\n"\
+        "Right click to rotate\n"\
+        "Scroll to zoom\n"\
+        "Middle click to reset");
+    ImGui::End();
+
     const float pad = 12.0f;
     const float barHeight = 58.0f;
     ImVec2 displaySize = io->DisplaySize;

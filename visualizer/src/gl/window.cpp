@@ -23,7 +23,6 @@ int initGL(){
     glfwWindowHint(GLFW_SAMPLES, 4);
 
     window = glfwCreateWindow(WIDTH, HEIGHT, "Tennis Visualizer", nullptr, nullptr);
-    glfwSwapInterval(1); // Vsync
     if(!window){
         std::cerr << "Failed to create GLFW window\n";
         glfwTerminate();
@@ -34,6 +33,7 @@ int initGL(){
     glfwSetMouseButtonCallback(window, mouseButton);
     glfwSetCursorPosCallback(window, mouseMove);
     glfwSetScrollCallback(window, scroll);
+    glfwSwapInterval(1);
 
     if(!gladLoadGLLoader((GLADloadproc)glfwGetProcAddress)){
         std::cerr << "Failed to initialize GLAD\n";

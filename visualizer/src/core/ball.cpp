@@ -5,6 +5,7 @@
 #include "gl/mesh.hpp"
 #include "gl/window.hpp"
 
+#include <algorithm>
 #include <iostream>
 #include <vector>
 
