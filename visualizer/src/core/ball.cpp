@@ -6,6 +6,7 @@
 #include "gl/window.hpp"
 
 #include <algorithm>
+#include <cstddef>
 #include <iostream>
 #include <vector>
 

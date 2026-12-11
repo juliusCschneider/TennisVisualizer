@@ -4,6 +4,7 @@
 #include "gl/mesh.hpp"
 #include "gl/window.hpp"
 
+#include <cstddef>
 #include <iostream>
 #include <vector>
 

@@ -36,7 +36,7 @@ Windows:
 
 Mac/Linux:
 ```
-./visualizer/build/app visualizer\demo\serve_opengl.json
+./visualizer/build/app visualizer/demo/serve_opengl.json
 ```
 
 ## Organization

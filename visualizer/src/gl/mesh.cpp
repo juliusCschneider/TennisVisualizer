@@ -3,6 +3,7 @@
 #include "gl/camera.hpp"
 #include "gl/window.hpp"
 
+#include <cstddef>
 #include <iostream>
 
 #include <assimp/Importer.hpp>

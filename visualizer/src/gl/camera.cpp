@@ -6,6 +6,7 @@
 #include "gl/window.hpp"
 
 #include "imgui.h"
+#include <cmath>
 
 float pitch, yaw, distance;
 glm::vec3 camera, center;
