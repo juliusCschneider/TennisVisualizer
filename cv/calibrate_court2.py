@@ -145,25 +145,36 @@ def draw_projected_court(frame, H_court_to_px):
     return cv2.addWeighted(overlay, 0.78, frame, 0.22, 0)
 
 
-def lift_player_to_court_3d(pts_2d, scale_m_per_px, anchor_3d=(0.0, 0.0, BASELINE_Z)):
+def lift_player_to_court_3d(
+    pts_2d,
+    scale_m_per_px,
+    anchor_3d=(0.0, 0.0, BASELINE_Z),
+    ref_ankle_px=None,
+):
     """
     Lifts 2D player pixel keypoints into 3D OpenGL court coordinates (meters, Y-up)
-    and places the player's planted feet at `anchor_3d` = (0.0, 0.0, +11.885m).
+    relative to the center of the court `(0, 0, 0)` on the floor at the net.
+    If `ref_ankle_px` = (ref_x, ref_ground_y) is provided, `anchor_3d` corresponds to
+    that planted court-floor reference so X tracks true lateral court position (and
+    jumping lifts the feet off Y = 0) instead of re-centering the feet to X = 0 each frame.
     """
     if pts_2d is None:
         return None
 
     ax, ay, az = anchor_3d
-    ankle_center_x = 0.5 * (pts_2d["left_ankle"][0] + pts_2d["right_ankle"][0])
-    lowest_ankle_y = max(pts_2d["left_ankle"][1], pts_2d["right_ankle"][1])
+    if ref_ankle_px is not None:
+        origin_x, ground_y = ref_ankle_px
+    else:
+        origin_x = 0.5 * (pts_2d["left_ankle"][0] + pts_2d["right_ankle"][0])
+        ground_y = max(pts_2d["left_ankle"][1], pts_2d["right_ankle"][1])
 
     pts_3d = {}
     for name, (px, py) in pts_2d.items():
         if px <= 0 and py <= 0:
             pts_3d[name] = np.array([ax, ay, az], dtype=float)
             continue
-        x_gl = ax + (px - ankle_center_x) * scale_m_per_px
-        y_gl = ay + max(0.0, (lowest_ankle_y - py) * scale_m_per_px)
+        x_gl = ax + (px - origin_x) * scale_m_per_px
+        y_gl = ay + max(0.0, (ground_y - py) * scale_m_per_px)
         pts_3d[name] = np.array([x_gl, y_gl, az], dtype=float)
 
 
@@ -188,34 +199,85 @@ def lift_player_to_court_3d(pts_2d, scale_m_per_px, anchor_3d=(0.0, 0.0, BASELIN
 
     return {k: [round(float(c), 4) for c in v] for k, v in pts_3d.items()}
 
-#TODO: The bounce identifies the point where the ball hits the racket as bounce. Needs fixing
 def find_contact_and_bounce_frames(frames):
     """
     Finds:
-      1. `contact_idx`: Highest ball point above server (racket strike apex, min pixel Y).
-      2. `bounce_idx`: Sharp downward-to-upward reversal after contact (local max pixel Y).
+      1. `contact_idx`: Actual racket strike AFTER the toss apex (detected via sharp downward
+         ball acceleration spike or peak reaching height of the server's hitting wrist).
+      2. `bounce_idx`: Sharp downward-to-upward reversal after contact (local max pixel Y),
+         falling back to the lowest real ball detection after contact.
     """
-    ball_y = [(i, f["ball_2d"]["center"][1]) for i, f in enumerate(frames) if f["ball_2d"] is not None]
-    if len(ball_y) < 6:
+    ball_pts = [
+        (i, f["ball_2d"]["center"][0], f["ball_2d"]["center"][1], bool(f["ball_2d"].get("interpolated", False)))
+        for i, f in enumerate(frames)
+        if f["ball_2d"] is not None
+    ]
+    if len(ball_pts) < 6:
         return None, None
 
-    contact_pos = int(np.argmin([y for _, y in ball_y]))
-    contact_idx = ball_y[contact_pos][0]
+    # 1. Find the toss apex (highest point of ball in image = minimum pixel Y)
+    apex_pos = int(np.argmin([y for _, _, y, _ in ball_pts]))
+    apex_idx = ball_pts[apex_pos][0]
+    last_ball_idx = ball_pts[-1][0]
+
+    # 2. Find server's hitting wrist peak (min pixel Y) after the toss apex
+    wrist_peak_idx = None
+    best_wrist_y = 1e9
+    for i in range(apex_idx, last_ball_idx + 1):
+        kps = frames[i].get("player_keypoints_2d")
+        if not kps:
+            continue
+        rw = kps.get("right_wrist")
+        if rw and rw[0] > 0 and rw[1] > 0 and rw[1] < best_wrist_y:
+            best_wrist_y = rw[1]
+            wrist_peak_idx = i
+
+    # 3. Look for a sudden downward acceleration spike (racket strike) after toss apex
+    spike_idx = None
+    best_spike = 0.0
+    spike_hi = min(last_ball_idx - 2, wrist_peak_idx + 15) if wrist_peak_idx is not None else last_ball_idx - 2
+
+    for k in range(apex_pos + 2, len(ball_pts) - 2):
+        idx_curr = ball_pts[k][0]
+        if idx_curr > spike_hi:
+            break
+        # Skip interpolated gaps where velocity is artificially constant
+        if ball_pts[k][3] or ball_pts[k - 1][3] or ball_pts[k + 1][3]:
+            continue
+
+        dt_prev = max(1, ball_pts[k][0] - ball_pts[k - 2][0])
+        dt_next = max(1, ball_pts[k + 2][0] - ball_pts[k][0])
+        vy_before = (ball_pts[k][2] - ball_pts[k - 2][2]) / float(dt_prev)
+        vy_after = (ball_pts[k + 2][2] - ball_pts[k][2]) / float(dt_next)
+        accel = vy_after - vy_before
+
+        if vy_after > max(12.0, 2.2 * max(vy_before, 1.0)) and accel > 10.0 and accel > best_spike:
+            best_spike = accel
+            spike_idx = idx_curr
+
+    if spike_idx is not None:
+        contact_idx = spike_idx
+    elif wrist_peak_idx is not None and apex_idx < wrist_peak_idx < last_ball_idx:
+        contact_idx = wrist_peak_idx
+    else:
+        contact_idx = apex_idx
+
+    # 4. Find bounce strictly after contact (prefer non-interpolated detections)
+    post_contact_real = [(i, y) for i, _, y, interp in ball_pts if i > contact_idx and not interp]
+    post_contact = post_contact_real if len(post_contact_real) >= 3 else [(i, y) for i, _, y, _ in ball_pts if i > contact_idx]
 
     bounce_idx = None
-    for k in range(contact_pos + 2, len(ball_y) - 2):
-        _, y_prev = ball_y[k - 1]
-        idx_curr, y_curr = ball_y[k]
-        _, y_next = ball_y[k + 1]
+    for k in range(2, len(post_contact) - 1):
+        _, y_prev = post_contact[k - 1]
+        idx_curr, y_curr = post_contact[k]
+        _, y_next = post_contact[k + 1]
 
         if y_curr >= y_prev and y_curr > y_next and (y_curr - y_next) > 3.0:
             bounce_idx = idx_curr
             break
 
-    if bounce_idx is None:
-        post_contact = ball_y[contact_pos + 1:]
-        if post_contact:
-            bounce_idx = max(post_contact, key=lambda item: item[1])[0]
+    if bounce_idx is None and post_contact:
+        bounce_idx = max(post_contact, key=lambda item: item[1])[0]
 
     return contact_idx, bounce_idx
 
@@ -223,7 +285,8 @@ def find_contact_and_bounce_frames(frames):
 def reconstruct_3d_ball_arc(frames, fps, contact_idx, bounce_idx, bounce_3d):
     """
     Populates `ball_3d` = [X, Y, Z] in meters for every frame:
-      - Pre-contact (toss): follows the ball's 2D vertical rise above the server baseline.
+      - Pre-toss: None (ball remains in server's left hand).
+      - Toss -> Contact: physical gravity parabola rising from left_wrist to racket contact `p0`.
       - Contact -> Bounce: exact 3D projectile parabola connecting racket strike to `bounce_3d`.
       - Post-bounce: physical rebound trajectory using coefficient of restitution e = 0.72.
     """
@@ -234,12 +297,14 @@ def reconstruct_3d_ball_arc(frames, fps, contact_idx, bounce_idx, bounce_3d):
     t0 = contact_idx / fps
     t1 = bounce_idx / fps
     dt_flight = max(0.05, t1 - t0)
+    if dt_flight > 0.85:
+        print(f"[Warn] Flight time dt={dt_flight:.2f}s looks long for a serve (if video is slow-mo, pass real capture fps).")
 
-    # Start point at racket contact: directly above server baseline [X0, Y0, +11.885m]
+    # Start point at racket contact: directly above server's contact position in court coordinates
     contact_joints = frames[contact_idx].get("player_joints_3d")
     if contact_joints and "right_wrist" in contact_joints:
         rw = contact_joints["right_wrist"]
-        p0 = np.array([rw[0], max(2.35, rw[1] + 0.45), BASELINE_Z - 0.35], dtype=float)
+        p0 = np.array([rw[0], max(2.35, rw[1] + 0.45), rw[2] - 0.35], dtype=float)
     else:
         p0 = np.array([0.0, 2.65, BASELINE_Z - 0.35], dtype=float)
 
@@ -254,25 +319,42 @@ def reconstruct_3d_ball_arc(frames, fps, contact_idx, bounce_idx, bounce_3d):
     vy_impact = vy0 - g * dt_flight
     vy_rebound = -0.72 * vy_impact
 
-    # Find first valid ball detection for toss start
-    toss_indices = [
-        i for i in range(0, contact_idx + 1)
+    # Find toss start by walking backward from the toss apex while the ball was rising
+    pre_contact = [
+        (i, frames[i]["ball_2d"]["center"][1])
+        for i in range(0, contact_idx + 1)
         if frames[i]["ball_2d"] is not None
     ]
-    toss_start_idx = toss_indices[0] if toss_indices else max(0, contact_idx - 15)
+    if pre_contact:
+        apex_k = int(np.argmin([y for _, y in pre_contact]))
+        k = apex_k
+        while k > 0 and pre_contact[k - 1][1] >= pre_contact[k][1] - 2.0:
+            k -= 1
+        toss_start_idx = pre_contact[k][0]
+    else:
+        toss_start_idx = max(0, contact_idx - int(0.8 * fps))
+
+    # Solve physical gravity parabola for the toss from left_wrist at toss_start_idx to p0 at contact_idx
+    t_toss0 = toss_start_idx / fps
+    dt_toss = max(0.05, t0 - t_toss0)
+    toss_joints = frames[toss_start_idx].get("player_joints_3d")
+    if toss_joints and "left_wrist" in toss_joints:
+        p_toss0 = np.array(toss_joints["left_wrist"], dtype=float)
+    else:
+        p_toss0 = np.array([p0[0], 1.15, BASELINE_Z - 0.15], dtype=float)
+
+    vx_toss = (p0[0] - p_toss0[0]) / dt_toss
+    vz_toss = (p0[2] - p_toss0[2]) / dt_toss
+    vy_toss0 = (p0[1] - p_toss0[1] + 0.5 * g * dt_toss * dt_toss) / dt_toss
 
     for i, f in enumerate(frames):
         t = i / fps
         if toss_start_idx <= i < contact_idx:
-            # Smooth toss rise from left_wrist to contact point p0
-            alpha = (i - toss_start_idx) / max(1.0, float(contact_idx - toss_start_idx))
-            joints = f.get("player_joints_3d")
-            if joints and "left_wrist" in joints:
-                lw = np.array(joints["left_wrist"], dtype=float)
-                pos = (1.0 - alpha) * lw + alpha * p0
-            else:
-                pos = np.array([p0[0], 1.2 + alpha * (p0[1] - 1.2), p0[2]], dtype=float)
-            f["ball_3d"] = [round(float(c), 4) for c in pos]
+            tau = t - t_toss0
+            tx = p_toss0[0] + vx_toss * tau
+            ty = max(0.0, p_toss0[1] + vy_toss0 * tau - 0.5 * g * tau * tau)
+            tz = p_toss0[2] + vz_toss * tau
+            f["ball_3d"] = [round(float(tx), 4), round(float(ty), 4), round(float(tz), 4)]
             f["ball_phase"] = "toss"
 
         elif contact_idx <= i <= bounce_idx:
@@ -296,10 +378,10 @@ def reconstruct_3d_ball_arc(frames, fps, contact_idx, bounce_idx, bounce_3d):
 
 
 def calibrate_and_export(
-    video_path="Videos/tennis4.mp4",
-    tracking_json="results/tennis4_tracking.json",
-    output_video="results/tennis4_court_overlay.mp4",
-    output_opengl_json="results/tennis4_opengl.json",
+    video_path="cv/Videos/tennis4.mp4",
+    tracking_json="cv/results/tennis4_tracking.json",
+    output_video="cv/results/tennis4_court_overlay.mp4",
+    output_opengl_json="cv/results/tennis4_opengl.json",
 ):
     with open(tracking_json, "r") as f:
         data = json.load(f)
@@ -320,22 +402,44 @@ def calibrate_and_export(
     mean_err_px = float(np.mean(np.linalg.norm(reproj_px - clicked_px, axis=1)))
     print(f"[Calibration] 8-point homography computed (mean reprojection error: {mean_err_px:.2f} px)")
 
-    # 2. Compute Player Pixel-to-Meter Scale & Lift Every Frame's Skeleton to 3D Court Space
+    # 2. Compute Player Pixel-to-Meter Scale & Court-Centered Anchor, Then Lift Skeleton to 3D
     px_heights = []
+    ankle_xs = []
+    ankle_ys = []
     for f_data in frames:
         kps = f_data.get("player_keypoints_2d")
-        if kps and kps["nose"][1] > 0 and kps["left_ankle"][1] > 0:
-            ankle_y = max(kps["left_ankle"][1], kps["right_ankle"][1])
-            px_heights.append((ankle_y - kps["nose"][1]) * 1.14)
+        if kps and kps["nose"][1] > 0 and kps["left_ankle"][1] > 0 and kps["right_ankle"][1] > 0:
+            ax_px = 0.5 * (kps["left_ankle"][0] + kps["right_ankle"][0])
+            ay_px = max(kps["left_ankle"][1], kps["right_ankle"][1])
+            ankle_xs.append(ax_px)
+            ankle_ys.append(ay_px)
+            px_heights.append((ay_px - kps["nose"][1]) * 1.14)
 
     ref_px_height = float(np.percentile(px_heights, 85)) if px_heights else 300.0
     scale_m_per_px = 1.78 / ref_px_height
+
+    # Project the player's planted foot position through H_px_to_court so X & Z are in court-center meters
+    if ankle_xs and ankle_ys:
+        init_n = max(1, min(15, len(ankle_xs)))
+        ref_ankle_x = float(np.median(ankle_xs[:init_n]))
+        ref_ground_y = float(np.percentile(ankle_ys, 85))
+        foot_px = np.array([[[ref_ankle_x, ref_ground_y]]], dtype=np.float32)
+        server_x_m, server_z_m = cv2.perspectiveTransform(foot_px, H_px_to_court)[0][0]
+        server_x_m = float(np.clip(server_x_m, -DOUBLES_HALF_W - 2.0, DOUBLES_HALF_W + 2.0))
+        server_z_m = float(np.clip(server_z_m, BASELINE_Z - 2.5, BASELINE_Z + 3.0))
+        server_anchor_3d = (server_x_m, 0.0, server_z_m)
+        ref_ankle_px = (ref_ankle_x, ref_ground_y)
+        print(f"[Server Anchor] Court-centered feet at (X={server_x_m:.2f}m, Y=0.00m, Z={server_z_m:.2f}m)")
+    else:
+        server_anchor_3d = (0.0, 0.0, BASELINE_Z)
+        ref_ankle_px = None
 
     for f_data in frames:
         f_data["player_joints_3d"] = lift_player_to_court_3d(
             f_data.get("player_keypoints_2d"),
             scale_m_per_px,
-            anchor_3d=(0.0, 0.0, BASELINE_Z),
+            anchor_3d=server_anchor_3d,
+            ref_ankle_px=ref_ankle_px,
         )
 
     # 3. Detect Contact & Bounce Frames, Map Bounce to Court Meters, and Reconstruct 3D Ball Arc
@@ -405,7 +509,7 @@ def calibrate_and_export(
             "baseline_z": BASELINE_Z,
             "net_height_center": NET_HEIGHT_CENTER,
             "net_height_post": NET_HEIGHT_POST,
-            "server_spawn_3d": [0.0, 0.0, BASELINE_Z],
+            "server_spawn_3d": [round(float(c), 3) for c in server_anchor_3d],
             "lines_xz": COURT_LINES_M,
         },
         "skeleton_bones": BONES,

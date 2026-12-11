@@ -22,108 +22,143 @@ SKELETON_EDGES = [
 def filter_and_interpolate_ball(
     raw_candidates_per_frame,
     frame_width,
+    frame_height=1080,
+    player_kps_list=None,
     max_speed_px_per_frame=95.0,
     min_cluster_neighbors=2,
     max_interp_gap=10,
 ):
     """
-    Filters out stray false-positive jumps across the frame and interpolates short gaps:
-      1. Keeps only detections that have temporal neighbors nearby (eliminates isolated jumps).
-      2. Selects the candidate closest to the expected trajectory within a velocity gate.
-      3. Interpolates missing/filtered gaps up to `max_interp_gap` frames.
+    Filters out stationary background false positives & stray jumps, then interpolates short gaps:
+      1. Associates detections into multi-frame tracks using a velocity-gated nearest-neighbor tracker.
+      2. Rejects stationary tracks (e.g. stray balls sitting off-court) that lack real vertical/spatial motion.
+      3. Selects the best moving track (favoring tracks starting near the server's hands/body).
+      4. Interpolates short occlusion gaps (up to `max_interp_gap` frames) within the chosen track.
     """
     num_frames = len(raw_candidates_per_frame)
-    max_speed = max(max_speed_px_per_frame, frame_width * 0.08)
+    max_speed = max(max_speed_px_per_frame, frame_width * 0.045)
 
-    # --- Step 1: Temporal Neighborhood Support (rejects 1-5 frame teleports across screen) ---
-    supported_candidates = [[] for _ in range(num_frames)]
-    window = 4  # Look +/- 4 frames around current frame
-
-    for i in range(num_frames):
-        for cand in raw_candidates_per_frame[i]:
-            cx, cy = cand["center"]
-            neighbor_hits = 0
-            for j in range(max(0, i - window), min(num_frames, i + window + 1)):
-                if i == j:
-                    continue
-                dt = abs(i - j)
-                for other in raw_candidates_per_frame[j]:
-                    ox, oy = other["center"]
-                    dist = np.hypot(cx - ox, cy - oy)
-                    if dist <= max_speed * dt:
-                        neighbor_hits += 1
-                        break  # Count at most 1 supporting match per neighboring frame
-
-            if neighbor_hits >= min_cluster_neighbors:
-                supported_candidates[i].append(cand)
-
-    # --- Step 2: Sequential Kinematic Gating (pick candidate matching current velocity) ---
-    filtered = [None] * num_frames
-    last_idx = None
-    last_pos = None
-    velocity = np.array([0.0, 0.0])
+    # --- Step 1: Multi-Track Kinematic Association ---
+    tracks = []  # Each track: {"entries": [(frame_idx, cand), ...], "vel": np.array([vx, vy])}
 
     for i in range(num_frames):
-        cands = supported_candidates[i]
+        cands = raw_candidates_per_frame[i]
         if not cands:
             continue
 
-        if last_pos is None:
-            # First valid anchor: pick highest-confidence supported detection
-            best = max(cands, key=lambda c: c["conf"])
-            filtered[i] = {
-                "center": best["center"],
-                "conf": best["conf"],
-                "label": best["label"],
-                "interpolated": False,
-            }
-            last_idx = i
-            last_pos = np.array(best["center"], dtype=float)
-        else:
-            dt = i - last_idx
-            # If the gap was huge (e.g., ball left screen and a new ball appeared much later), reset anchor
-            if dt > max_interp_gap * 2:
-                best = max(cands, key=lambda c: c["conf"])
-                filtered[i] = {
-                    "center": best["center"],
-                    "conf": best["conf"],
-                    "label": best["label"],
-                    "interpolated": False,
-                }
-                last_idx = i
-                last_pos = np.array(best["center"], dtype=float)
-                velocity = np.array([0.0, 0.0])
+        # Compute all valid (cost, track_idx, cand_idx) pairs for active tracks
+        pairs = []
+        for t_idx, trk in enumerate(tracks):
+            last_i, last_cand = trk["entries"][-1]
+            dt = i - last_i
+            if dt <= 0 or dt > max_interp_gap:
                 continue
 
-            pred_pos = last_pos + velocity * dt
-            valid_matches = []
-            for c in cands:
-                pos = np.array(c["center"], dtype=float)
-                dist_from_last = np.linalg.norm(pos - last_pos)
-                dist_from_pred = np.linalg.norm(pos - pred_pos)
+            last_pos = np.array(last_cand["center"], dtype=float)
+            pred_pos = last_pos + trk["vel"] * dt
 
-                # Gate: cannot move faster than max_speed * dt
-                if dist_from_last <= max_speed * dt:
-                    # Score combines proximity to predicted path + detector confidence
-                    score = dist_from_pred - 25.0 * c["conf"]
-                    valid_matches.append((score, c, pos))
+            for c_idx, cand in enumerate(cands):
+                pos = np.array(cand["center"], dtype=float)
+                dist_last = float(np.linalg.norm(pos - last_pos))
+                if dist_last > max_speed * dt:
+                    continue
 
-            if valid_matches:
-                valid_matches.sort(key=lambda x: x[0])
-                _, best, best_pos = valid_matches[0]
-                filtered[i] = {
-                    "center": best["center"],
-                    "conf": best["conf"],
-                    "label": best["label"],
-                    "interpolated": False,
-                }
-                # Exponential smoothing on velocity estimate
-                inst_vel = (best_pos - last_pos) / dt
-                velocity = 0.6 * inst_vel + 0.4 * velocity
-                last_idx = i
-                last_pos = best_pos
+                dist_pred = float(np.linalg.norm(pos - pred_pos))
+                # Use predicted distance once track has velocity; otherwise distance from last point
+                metric = dist_pred if len(trk["entries"]) >= 2 else dist_last
+                cost = metric - 15.0 * cand["conf"]
+                pairs.append((cost, t_idx, c_idx))
 
-    # --- Step 3: Interpolate Gaps Between Valid Anchors ---
+        pairs.sort(key=lambda x: x[0])
+        used_tracks = set()
+        used_cands = set()
+
+        for _, t_idx, c_idx in pairs:
+            if t_idx in used_tracks or c_idx in used_cands:
+                continue
+            trk = tracks[t_idx]
+            last_i, last_cand = trk["entries"][-1]
+            dt = i - last_i
+            prev_pos = np.array(last_cand["center"], dtype=float)
+            curr_pos = np.array(cands[c_idx]["center"], dtype=float)
+            inst_vel = (curr_pos - prev_pos) / float(dt)
+            if len(trk["entries"]) == 1:
+                trk["vel"] = inst_vel
+            else:
+                trk["vel"] = 0.6 * inst_vel + 0.4 * trk["vel"]
+            trk["entries"].append((i, cands[c_idx]))
+            used_tracks.add(t_idx)
+            used_cands.add(c_idx)
+
+        # Start new tracks for unmatched detections
+        for c_idx, cand in enumerate(cands):
+            if c_idx not in used_cands:
+                tracks.append({"entries": [(i, cand)], "vel": np.array([0.0, 0.0])})
+
+    # --- Step 2: Reject Stationary False Positives & Score Moving Tracks ---
+    min_points = max(4, min_cluster_neighbors + 2)
+    min_y_span = frame_height * 0.08  # Real serve toss + flight moves far more than 8% of frame height
+
+    best_track = None
+    best_score = -1e9
+
+    for trk in tracks:
+        entries = trk["entries"]
+        if len(entries) < min_points:
+            continue
+
+        xs = np.array([c["center"][0] for _, c in entries], dtype=float)
+        ys = np.array([c["center"][1] for _, c in entries], dtype=float)
+        y_span = float(ys.max() - ys.min())
+
+        step_speeds = []
+        for k in range(1, len(entries)):
+            dt = entries[k][0] - entries[k - 1][0]
+            dist = float(np.hypot(xs[k] - xs[k - 1], ys[k] - ys[k - 1]))
+            step_speeds.append(dist / max(1.0, float(dt)))
+        p85_speed = float(np.percentile(step_speeds, 85)) if step_speeds else 0.0
+
+        # Reject stationary background balls/objects (e.g. stray balls sitting off-court)
+        if y_span < min_y_span or p85_speed < 4.0:
+            continue
+
+        mean_conf = float(np.mean([c["conf"] for _, c in entries]))
+        # Base score rewards long, high-vertical-range, confident moving trajectories
+        score = (y_span / max(1.0, float(frame_height))) * 100.0 + len(entries) * 1.5 + mean_conf * 20.0
+
+        # Strong bonus if the track begins near the player's hands/body
+        if player_kps_list is not None:
+            start_frame, start_cand = entries[0]
+            kps = player_kps_list[start_frame] if start_frame < len(player_kps_list) else None
+            if kps:
+                sx, sy = start_cand["center"]
+                ref_dists = []
+                for jname in ("left_wrist", "right_wrist", "nose", "left_shoulder", "right_shoulder"):
+                    pt = kps.get(jname)
+                    if pt and pt[0] > 0 and pt[1] > 0:
+                        ref_dists.append(float(np.hypot(sx - pt[0], sy - pt[1])))
+                if ref_dists:
+                    min_dist_norm = min(ref_dists) / max(1.0, float(frame_width))
+                    if min_dist_norm < 0.25:
+                        score += 60.0 * (1.0 - min_dist_norm / 0.25)
+
+        if score > best_score:
+            best_score = score
+            best_track = trk
+
+    filtered = [None] * num_frames
+    if best_track is None:
+        return filtered
+
+    for frame_i, cand in best_track["entries"]:
+        filtered[frame_i] = {
+            "center": cand["center"],
+            "conf": cand["conf"],
+            "label": cand["label"],
+            "interpolated": False,
+        }
+
+    # --- Step 3: Interpolate Short Occlusion Gaps Within the Selected Track ---
     valid_indices = [i for i, item in enumerate(filtered) if item is not None]
     for k in range(len(valid_indices) - 1):
         idx_a = valid_indices[k]
@@ -133,7 +168,149 @@ def filter_and_interpolate_ball(
         if 1 < gap <= max_interp_gap:
             p_a = np.array(filtered[idx_a]["center"], dtype=float)
             p_b = np.array(filtered[idx_b]["center"], dtype=float)
+            if float(np.linalg.norm(p_b - p_a)) > max_speed * gap:
+                continue
 
+            for step in range(1, gap):
+                alpha = step / float(gap)
+                interp_pt = (1.0 - alpha) * p_a + alpha * p_b
+                filtered[idx_a + step] = {
+                    "center": [round(float(interp_pt[0]), 2), round(float(interp_pt[1]), 2)],
+                    "conf": 0.0,
+                    "label": "interpolated",
+                    "interpolated": True,
+                }
+
+    return filtered
+
+
+def extend_ball_tail_with_motion(
+    filtered,
+    raw_frames,
+    max_tail_misses=4,
+    max_interp_gap=4,
+):
+    """
+    When YOLO loses the small fast ball near/behind the net mesh at the end of a serve,
+    uses 3-frame positive motion differencing inside a tight ROI around the predicted
+    trajectory to track the ball through the net to its bounce and rebound.
+    """
+    valid = [i for i, item in enumerate(filtered) if item is not None and not item.get("interpolated", False)]
+    if len(valid) < 3:
+        return filtered
+
+    last_i = valid[-1]
+    if last_i >= len(raw_frames) - 1:
+        return filtered
+
+    # Estimate exit velocity from the last few real YOLO points
+    prev_i = valid[-2]
+    p_prev = np.array(filtered[prev_i]["center"], dtype=float)
+    p_curr = np.array(filtered[last_i]["center"], dtype=float)
+    vel = (p_curr - p_prev) / max(1.0, float(last_i - prev_i))
+
+    # Only extend tail if the ball is moving downward toward the court
+    if vel[1] <= 0.5:
+        return filtered
+
+    h, w = raw_frames[0].shape[:2]
+    scale = w / 1920.0
+    min_area = max(4, int(round(5 * scale * scale)))
+    max_area = int(round(220 * scale * scale))
+    rx = int(round(26 * scale))
+    ry = int(round(26 * scale))
+
+    # Only convert the tail slice (plus 2 prior frames) to grayscale for speed
+    t_start = max(0, last_i - 2)
+    grays = {
+        k: cv2.cvtColor(raw_frames[k], cv2.COLOR_BGR2GRAY).astype(np.float32)
+        for k in range(t_start, len(raw_frames))
+    }
+
+    misses = 0
+    tail_points = []  # (frame_idx, [x, y])
+
+    for t in range(last_i + 1, len(raw_frames)):
+        d_prev = np.clip(grays[t] - grays[max(t_start, t - 2)], 0, 255)
+        if t + 2 < len(raw_frames):
+            d_next = np.clip(grays[t] - grays[t + 2], 0, 255)
+            diff = np.minimum(d_prev, d_next)
+        elif t + 1 < len(raw_frames):
+            d_next = np.clip(grays[t] - grays[t + 1], 0, 255)
+            diff = np.minimum(d_prev, d_next)
+        else:
+            d_prev1 = np.clip(grays[t] - grays[t - 1], 0, 255)
+            diff = np.minimum(d_prev, d_prev1)
+
+        cx, cy = int(round(p_curr[0])), int(round(p_curr[1]))
+        x0, x1 = max(0, cx - rx), min(w, cx + rx)
+        y0, y1 = max(0, cy - ry), min(h, cy + ry)
+        if x1 <= x0 or y1 <= y0:
+            break
+
+        roi = diff[y0:y1, x0:x1]
+        _, mask = cv2.threshold(roi.astype(np.uint8), 20, 255, cv2.THRESH_BINARY)
+        num_labels, labels, stats, centroids = cv2.connectedComponentsWithStats(mask)
+
+        pred = p_curr + vel
+        best = None
+        best_score = 1e9
+
+        for lbl in range(1, num_labels):
+            area = int(stats[lbl, cv2.CC_STAT_AREA])
+            bw = int(stats[lbl, cv2.CC_STAT_WIDTH])
+            bh = int(stats[lbl, cv2.CC_STAT_HEIGHT])
+            if area < min_area or area > max_area:
+                continue
+            if max(bw, bh) / max(1, min(bw, bh)) > 3.5:
+                continue
+
+            peak = float(roi[labels == lbl].max())
+            if peak < 40.0:
+                continue
+
+            gx = x0 + float(centroids[lbl][0])
+            gy = y0 + float(centroids[lbl][1])
+            d_last = float(np.hypot(gx - p_curr[0], gy - p_curr[1]))
+            if d_last < 2.0 * scale:
+                continue
+            d_pred = float(np.hypot(gx - pred[0], gy - pred[1]))
+
+            score = min(d_pred, d_last + 5.0 * scale) - 0.1 * peak
+            if score < best_score:
+                best_score = score
+                best = (gx, gy, peak)
+
+        if best is not None:
+            gx, gy, peak = best
+            new_p = np.array([gx, gy], dtype=float)
+            dt = misses + 1
+            inst_vel = (new_p - p_curr) / float(dt)
+            vel = 0.7 * inst_vel + 0.3 * vel
+            p_curr = new_p
+            misses = 0
+            tail_points.append((t, [round(gx, 2), round(gy, 2)]))
+            filtered[t] = {
+                "center": [round(gx, 2), round(gy, 2)],
+                "conf": round(min(0.99, peak / 255.0), 3),
+                "label": "motion_tail",
+                "interpolated": False,
+            }
+        else:
+            misses += 1
+            if misses > max_tail_misses:
+                break
+            p_curr = p_curr + vel
+
+    # Interpolate any 1-to-max_interp_gap frame occlusion (e.g. behind white net tape)
+    all_tail = [last_i] + [t for t, _ in tail_points]
+    for k in range(len(all_tail) - 1):
+        idx_a = all_tail[k]
+        idx_b = all_tail[k + 1]
+        gap = idx_b - idx_a
+        if 1 < gap <= max_interp_gap:
+            p_a = np.array(filtered[idx_a]["center"], dtype=float)
+            p_b = np.array(filtered[idx_b]["center"], dtype=float)
             for step in range(1, gap):
                 alpha = step / float(gap)
                 interp_pt = (1.0 - alpha) * p_a + alpha * p_b
@@ -196,7 +373,7 @@ def run_combined_tracker(
         ball_res = ball_model.predict(
             frame,
             classes=[29, 32],  # 29 = frisbee, 32 = sports ball
-            conf=0.20,
+            conf=0.15,
             imgsz=1280,
             device="mps",
             verbose=False,
@@ -228,10 +405,13 @@ def run_combined_tracker(
     clean_balls = filter_and_interpolate_ball(
         raw_ball_candidates,
         frame_width=width,
+        frame_height=height,
+        player_kps_list=player_kps_list,
         max_speed_px_per_frame=95.0,  # Tune higher (e.g., 130) if serve smash moves >95 px/frame
         min_cluster_neighbors=2,      # Requires agreement across at least 2 nearby frames
         max_interp_gap=10,            # Interpolates across gaps up to 10 frames
     )
+    clean_balls = extend_ball_tail_with_motion(clean_balls, raw_frames)
 
     writer = cv2.VideoWriter(
         out_video_path, cv2.VideoWriter_fourcc(*"mp4v"), fps, (width, height)
@@ -314,4 +494,4 @@ def run_combined_tracker(
 
 
 if __name__ == "__main__":
-    run_combined_tracker("Videos/tennis4.mp4")
+    run_combined_tracker("cv/Videos/tennis4.mp4", "cv/results")
